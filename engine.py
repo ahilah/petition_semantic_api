@@ -4,12 +4,14 @@ import spacy
 from spacy.pipeline import EntityRuler
 from geocoding import compute_geodesic_penalty
 
+
 DEFAULT_THRESHOLD_DUPLICATE: float = 0.88
 DEFAULT_THRESHOLD_REVIEW: float = 0.76
-DEFAULT_W_SEM: float = 0.65
+DEFAULT_W_SEM: float = 0.50
 DEFAULT_W_DOM: float = 0.25
-DEFAULT_W_GEOD: float = 0.10
+DEFAULT_W_GEOD: float = 0.25
 DEFAULT_GEO_SIGMA_KM: float = 1.5
+
 
 STREET_TYPE_TOKENS = {
     "вулиця", "вул", "проспект", "просп", "провулок", "пров",
@@ -354,6 +356,7 @@ class DomainContextEngine:
         w_dom: float = DEFAULT_W_DOM,
         w_geod: float = DEFAULT_W_GEOD,
         use_geo: bool = True,
+        query_authority: str = "",
     ) -> dict:
         entities_q = cls.extract_entities(query_text)
         candidate_full_text = f"{candidate_row['title']} {cls.clean_html(candidate_row.get('text', ''))}"
@@ -362,8 +365,21 @@ class DomainContextEngine:
         reasons = []
         s_sem = float(base_semantic_score)
 
-        # 1. Доменна та сутнісна узгодженість (p_dom у діапазоні [0.0; 1.0])
+        # 1. Доменна, адміністративна та сутнісна узгодженість (p_dom у діапазоні [0.0; 1.0])
         p_dom = 1.0
+
+        cand_auth = str(candidate_row.get("authority", "")).strip()
+        q_auth = str(query_authority or "").strip()
+        national_label = "Всі юрисдикції (Національний рівень)"
+        if (
+            q_auth
+            and cand_auth
+            and q_auth not in ["nan", "None", national_label]
+            and cand_auth not in ["nan", "None", national_label]
+            and q_auth.lower() != cand_auth.lower()
+        ):
+            p_dom *= 0.65
+            reasons.append(f"Різні територіальні громади: '{q_auth}' проти '{cand_auth}'")
 
         if entities_q["domain"] != "GENERAL" and entities_c["domain"] != "GENERAL":
             if entities_q["domain"] != entities_c["domain"]:
@@ -377,7 +393,7 @@ class DomainContextEngine:
                 }
                 d_q = domain_names.get(entities_q["domain"], entities_q["domain"])
                 d_c = domain_names.get(entities_c["domain"], entities_c["domain"])
-                p_dom *= 0.45
+                p_dom *= 0.55
                 reasons.append(
                     f"Розбіжність сфер: запит стосується '{d_q}', а знайдена ініціатива — '{d_c}' "
                     f"(коефіцієнт домену p_dom = {p_dom:.2f})"
@@ -385,75 +401,51 @@ class DomainContextEngine:
 
         if entities_q["schools"] and entities_c["schools"]:
             if not entities_q["schools"].intersection(entities_c["schools"]):
-                p_dom *= 0.40
+                p_dom *= 0.50
                 reasons.append(
                     f"Розбіжність номерів закладів освіти (№{', '.join(sorted(entities_q['schools']))} проти бази)"
                 )
-        elif entities_q["schools"] and not entities_c["schools"]:
-            p_dom *= 0.55
-            reasons.append(
-                "Конфлікт об'єктів: запит містить заклад освіти, а знайдена ініціатива не стосується школи"
-            )
+        elif (entities_q["schools"] and not entities_c["schools"]) or (
+            entities_c["schools"] and not entities_q["schools"]
+        ):
+            p_dom *= 0.75
+            reasons.append("Конфлікт об'єктів: одна зі сторін стосується конкретного закладу освіти")
 
         if entities_q["routes"] and entities_c["routes"]:
             if not entities_q["routes"].intersection(entities_c["routes"]):
-                p_dom *= 0.45
+                p_dom *= 0.50
                 reasons.append(
                     f"Розбіжність номерів маршрутів (№{', '.join(sorted(entities_q['routes']))} проти бази)"
                 )
 
         if entities_q["hospitals"] and entities_c["hospitals"]:
             if not entities_q["hospitals"].intersection(entities_c["hospitals"]):
-                p_dom *= 0.45
+                p_dom *= 0.50
                 reasons.append(
                     f"Розбіжність номерів медичних закладів (№{', '.join(sorted(entities_q['hospitals']))} проти бази)"
                 )
-        elif entities_q["hospitals"] and not entities_c["hospitals"]:
-            p_dom *= 0.60
-            reasons.append(
-                "Конфлікт об'єктів: запит містить медичний заклад, а знайдена ініціатива не вказує номер закладу"
-            )
+        elif (entities_q["hospitals"] and not entities_c["hospitals"]) or (
+            entities_c["hospitals"] and not entities_q["hospitals"]
+        ):
+            p_dom *= 0.80
+            reasons.append("Конфлікт об'єктів: одна зі сторін стосується конкретного медичного закладу")
 
         if (entities_q["schools"] and entities_c["routes"]) or (
             entities_q["routes"] and entities_c["schools"]
         ):
-            p_dom *= 0.40
+            p_dom *= 0.50
             reasons.append("Конфлікт категорій: зіткнення закладу освіти та міського маршруту")
 
         if entities_q["quoted"] and entities_c["quoted"]:
             if not entities_q["quoted"].intersection(entities_c["quoted"]):
-                p_dom *= 0.65
+                p_dom *= 0.70
                 reasons.append("Розбіжність назв об'єктів/ЖК у лапках")
-
-        q_has_spec = bool(
-            entities_q["streets"]
-            or entities_q["schools"]
-            or entities_q["routes"]
-            or entities_q["hospitals"]
-            or entities_q["quoted"]
-        )
-        c_has_spec = bool(
-            entities_c["streets"]
-            or entities_c["schools"]
-            or entities_c["routes"]
-            or entities_c["hospitals"]
-            or entities_c["quoted"]
-        )
-
-        # Застосовуємо м'який штраф лише якщо в кандидата є хоча б якийсь текст/опис,
-        # щоб не занижувати Recall у парах самих лише заголовків
-        cand_has_body = bool(cls.clean_html(candidate_row.get("text", "")))
-        if q_has_spec and not c_has_spec and cand_has_body:
-            p_dom *= 0.90
-            reasons.append(
-                "Штраф за специфічність: запит містить точний об'єкт/локацію, тоді як знайдена петиція має загальний характер"
-            )
 
         # 2. Геопросторовий коефіцієнт за формулою Гаверсинуса (p_geod у діапазоні (0.0; 1.0])
         p_geod = 1.0
         if use_geo and entities_q["streets"] and entities_c["streets"]:
             if cls.has_street_conflict(entities_q["streets"], entities_c["streets"]):
-                auth_hint = str(candidate_row.get("authority", ""))
+                auth_hint = cand_auth or q_auth
                 geod_penalty, dist_km = compute_geodesic_penalty(
                     entities_q["streets"],
                     entities_c["streets"],
@@ -467,13 +459,13 @@ class DomainContextEngine:
                         f"(P_geod = {p_geod:.2f}, σ = {DEFAULT_GEO_SIGMA_KM} км)"
                     )
                 else:
-                    p_geod = 0.65
+                    p_geod = 0.55
                     reasons.append(
                         f"Розбіжність локацій: '{', '.join(sorted(entities_q['streets']))}' "
                         f"проти '{', '.join(sorted(entities_c['streets']))}' (резервний P_geod = {p_geod:.2f})"
                     )
 
-        # 3. Прозора зважена інтегральна оцінка без каскадних множників
+        # 3. Прозора зважена інтегральна оцінка
         sem_component = s_sem
         dom_component = s_sem * p_dom
         geod_component = s_sem * p_geod

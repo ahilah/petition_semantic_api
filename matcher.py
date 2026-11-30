@@ -9,12 +9,12 @@ from engine import DomainContextEngine
 # Визначаємо шлях до поточної папки
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Базові пороги та ваги інтегральної оцінки (зафіксовані на dev або передаються явно)
-DEFAULT_THRESHOLD_DUPLICATE = 0.88
-DEFAULT_THRESHOLD_REVIEW = 0.76
-DEFAULT_W_SEM = 0.65
-DEFAULT_W_DOM = 0.25
-DEFAULT_W_GEOD = 0.10
+DEFAULT_THRESHOLD_DUPLICATE: float = 0.88
+DEFAULT_THRESHOLD_REVIEW: float = 0.76
+DEFAULT_W_SEM: float = 0.50
+DEFAULT_W_DOM: float = 0.25
+DEFAULT_W_GEOD: float = 0.25
+DEFAULT_GEO_SIGMA_KM: float = 1.5
 
 
 def find_file(filename: str) -> str:
